@@ -8,10 +8,10 @@ if ! claude auth status >/dev/null 2>&1; then
   printf '%s\n' 'Claude is not signed in. Run claude auth login on this host, then retry.' >&2
   exit 1
 fi
-mkdir -p docs/reviews
+mkdir -p reviews
 review_date=$(date -u +%Y%m%dT%H%M%SZ)
-result_file="docs/reviews/claude-$review_date.json"
-review_file="docs/reviews/claude-$review_date.md"
+result_file="reviews/claude-$review_date.json"
+review_file="reviews/claude-$review_date.md"
 claude --print --restricted --permission-mode dontAsk \
   --tools Read,Glob,Grep --allowedTools Read,Glob,Grep \
   --strict-mcp-config --mcp-config '{"mcpServers":{}}' \

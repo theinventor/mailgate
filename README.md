@@ -61,9 +61,11 @@ Read requests inspect each candidate message before releasing its metadata or bo
 | `GET /healthz` | None | Minimal service/database health check |
 | `POST /v1/messages/search` | `mail.search` | Search inspected, permitted message metadata |
 | `GET /v1/messages/{message_id}` | `mail.read` | Read one inspected, permitted message as plain text |
+| `GET /v1/messages/{message_id}/attachments` | `mail.read` | List permitted file metadata |
+| `GET /v1/messages/{message_id}/attachments/{attachment_id}` | `mail.read` | Download a permitted file as binary bytes |
 | `POST /v1/messages/send` | `mail.send` | Send plain text with recipient restrictions and the owner's configured copy |
 
-That is the complete agent capability surface. Mailbox deletion, trashing, read-state changes, label mutation, drafts, settings, Google Drive, attachments, and arbitrary GOG commands have no exposed endpoint. Each Google account is configured by the operator; callers cannot select another account or credential source.
+That is the complete agent capability surface. Mailbox deletion, trashing, read-state changes, label mutation, drafts, settings, Google Drive, attachment uploads/sending, and arbitrary GOG commands have no exposed endpoint. Each Google account is configured by the operator; callers cannot select another account or credential source.
 
 An agent with an existing token can search like this. Replace the example hostname with your private gateway address and supply `MAILGATE_TOKEN` from the agent's secret storage:
 
@@ -91,9 +93,9 @@ The owner receives a policy alert through Pushover and brrr, and the event appea
 
 Checks cover normalized search terms, configurable sensitive keywords, identity/payment/authentication patterns, and returned message content. Direct message-ID reads undergo the same inspection and mailbox restrictions as search results. Outgoing content is inspected as well.
 
-These checks are conservative and imperfect. Novel wording, obfuscation, and false positives remain possible. Timing and quotas can reveal that filtering exists. Filtered tokens withhold entire messages containing uninspectable attachments, including many inline signature images; it does not perform OCR or PDF extraction. Allowed Gmail label IDs and globally blocked labels provide additional limits on the messages an agent can access.
+These checks are conservative and imperfect. Novel wording, obfuscation, and false positives remain possible. Timing and quotas can reveal that filtering exists. Filtered tokens inspect UTF-8/ASCII plain-text, CSV, and JSON attachments, up to eight files totaling 1 MiB per message. They withhold the entire message if any file is uninspectable, including PDFs, images, archives, and unsupported encodings. There is no OCR, PDF extraction, or malware scanning. Allowed Gmail label IDs and globally blocked labels provide additional limits on the messages an agent can access.
 
-**Full read access** is an optional owner-controlled token permission (`unrestricted_read: true`). It permits all email searches and available message text, including login codes and sensitive content, and bypasses mailbox label/sender restrictions. It requires `mail.read`; search still requires `mail.search`. Authentication, expiry, revocation, quotas, audit logging, parsing/output limits, and send controls still apply. Messages with attachments can return their available text, but attachment downloads and OCR are not supported. Successful searches and reads record the full-read permission in the audit log.
+**Full read access** is an optional owner-controlled token permission (`unrestricted_read: true`). It permits all email searches and available message text, including login codes and sensitive content, and bypasses mailbox label/sender restrictions. It requires `mail.read`; search still requires `mail.search`. Authentication, expiry, revocation, quotas, audit logging, parsing/output limits, and send controls still apply. This permission permits available message text and binary attachment downloads within resource limits; it does not upgrade existing basic tokens. Successful searches and reads record the full-read permission in the audit log.
 
 Alert deliveries are stored in separate durable queues with retry/backoff. A provider outage can delay a notification, and a crash after delivery can produce a duplicate alert. The admin interface shows pending deliveries.
 
@@ -150,26 +152,23 @@ scripts/build-gog.sh /absolute/path/to/gog-linux-arm64 arm64
 # Use amd64 for an x86-64 host.
 ```
 
-The script fetches GOG v0.38.2, updates the audited dependencies, applies the single-attempt send patch, and runs its regression checks. The installer and Mailgate both check the required build marker. Replacing it with an unpatched upstream binary fails the startup check.
+The script fetches GOG v0.38.2, updates the audited dependencies, applies patches for single-attempt sending and bounded attachment downloads, and runs their regression checks. The installer and Mailgate both check the required build marker. Replacing it with an unpatched upstream binary fails the startup check.
 
-## Status and security boundaries
+## Attachment safety and limits
 
-Mailgate is an early implementation with automated backend/browser tests and Linux ARM64/AMD64 builds. An independent security review is still outstanding. The [verification record](docs/verification.md) describes completed checks and the remaining dependency-scanner finding; it also distinguishes mock send testing from live Google checks.
+Attachment IDs are message-bound references, not download credentials. Listing and downloads recheck the parent message and the token's access, use the existing read quota, and record an audit event. Downloads also recheck revocation, expiry, and policy after the file is fetched. A final audit failure releases no bytes.
 
-Its protection depends on the gateway host, operating system, administrator, and network policy. A compromised service process or root access to that host can reach the full Google authorization. Audit records are private and durable, but they are not immutable against root. Revocation stops subsequent authentication; requests already in flight may finish.
-
-Read the [security model](docs/security.md) before deploying. A prepared read-only Claude review can be run with `scripts/review-claude.sh` after authenticating the CLI.
+The default limits are 10 MiB per file and 100 MiB of attachment inspection/download bytes per token per UTC day. GOG's upstream response, decoded content, and stdout are bounded. Downloads use no temporary files or persistent attachment cache. Slow downloads retain a request slot until the response finishes. Files are sent as downloads with a sanitized filename, no caching, a SHA-256 digest, and an untrusted-content marker.
 
 ## Documentation
 
 | Document | Purpose |
 | --- | --- |
+| [Security model](docs/security.md) | Trust boundaries, controls, and limits |
 | [Deployment](docs/deployment.md) | Installation, private networking, credentials, backup, and migration |
-| [Agent API](docs/api.md) | Search, read, send, quotas, and errors |
+| [Agent API](docs/api.md) | Search, message/attachment reads, send, quotas, and errors |
 | [Integration guide](docs/integration-guide.md) | Examples and owner administration API reference |
 | [OpenAPI](docs/openapi.yaml) | Machine-readable agent API schema |
-| [Security model](docs/security.md) | Implemented controls, trust boundaries, and limitations |
-| [Verification](docs/verification.md) | Test evidence and outstanding review items |
 
 ## License
 

@@ -11,4 +11,4 @@ coverage.out
 config.local.json
 node_modules/
 test-results/
-docs/reviews/*.json
+reviews/*.json

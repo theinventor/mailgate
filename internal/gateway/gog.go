@@ -21,7 +21,7 @@ import (
 )
 
 const TestedGOGVersion = "v0.38.2"
-const RequiredGOGBuild = "03d192ff-mailgate.1"
+const RequiredGOGBuild = "03d192ff-mailgate.2"
 
 type GOG struct {
 	config   Config
@@ -55,6 +55,10 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 // run never invokes a shell or inherits the caller's environment. The account,
 // credential store and exact command allowlist cannot be supplied by API clients.
 func (g *GOG) run(ctx context.Context, operation string, args []string, stdin string) ([]byte, error) {
+	return g.runBounded(ctx, operation, args, stdin, g.config.MaxGOGOutputBytes)
+}
+
+func (g *GOG) runBounded(ctx context.Context, operation string, args []string, stdin string, outputLimit int) ([]byte, error) {
 	select {
 	case g.slots <- struct{}{}:
 		defer func() { <-g.slots }()
@@ -64,7 +68,7 @@ func (g *GOG) run(ctx context.Context, operation string, args []string, stdin st
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(g.config.GOGTimeoutSeconds)*time.Second)
 	defer cancel()
 	base := []string{"--json", "--no-input", "--color=never", "--account=" + g.config.GOGAccount, "--client=" + g.config.GOGClient, "--home=" + g.config.GOGHome, "--enable-commands-exact=" + operation}
-	if operation == "gmail.get" || operation == "gmail.messages.search" {
+	if operation == "gmail.get" || operation == "gmail.messages.search" || operation == "gmail.attachment" {
 		base = append(base, "--readonly", "--gmail-no-send")
 	}
 	if operation == "version" {
@@ -81,14 +85,14 @@ func (g *GOG) run(ctx context.Context, operation string, args []string, stdin st
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = 500 * time.Millisecond
-	out := &cappedBuffer{maximum: g.config.MaxGOGOutputBytes, cancel: cancel}
+	out := &cappedBuffer{maximum: outputLimit, cancel: cancel}
 	stderr := &cappedBuffer{maximum: 16384, cancel: cancel}
 	cmd.Stdout, cmd.Stderr = out, stderr
 	err := cmd.Run()
 	if err != nil {
 		// The CLI has no typed 404 exit code. Only inspect this known Google API
 		// error signature; never expose stderr (it can contain mail or credentials).
-		if operation == "gmail.get" && strings.Contains(stderr.data.String(), "googleapi: Error 404:") {
+		if (operation == "gmail.get" || operation == "gmail.attachment") && strings.Contains(stderr.data.String(), "googleapi: Error 404:") {
 			return nil, ErrNotFound
 		}
 		return nil, ErrBackend
@@ -106,7 +110,7 @@ func (g *GOG) Verify(ctx context.Context) error {
 	}
 	fields := strings.Fields(string(out))
 	if len(fields) < 2 || fields[0] != TestedGOGVersion || fields[1] != "("+RequiredGOGBuild+")" {
-		return errors.New("GOG build mismatch: run scripts/build-gog.sh to build " + TestedGOGVersion + " with the single-attempt send patch")
+		return errors.New("GOG build mismatch: run scripts/build-gog.sh to build " + TestedGOGVersion + " with single-attempt sends and bounded attachment reads")
 	}
 	return nil
 }
@@ -189,6 +193,24 @@ func (g *GOG) Send(ctx context.Context, m Outgoing) (SentMessage, error) {
 	return SentMessage{ID: envelope.MessageID, ThreadID: envelope.ThreadID}, nil
 }
 
+func (g *GOG) ReadAttachment(ctx context.Context, messageID string, attachment Attachment, limit int) ([]byte, error) {
+	if !messageIDPattern.MatchString(messageID) || len(attachment.googleID) > 4096 || !googleAttachmentIDPattern.MatchString(attachment.googleID) || limit < 1 || limit > 25<<20 || attachment.Size < 0 {
+		return nil, ErrBackend
+	}
+	if attachment.Size > limit {
+		return nil, ErrAttachmentTooLarge
+	}
+	args := []string{"gmail", "attachment", "--mailgate-stdout-max-bytes=" + strconv.Itoa(limit), "--", messageID, attachment.googleID}
+	data, err := g.runBounded(ctx, "gmail.attachment", args, "", limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) != attachment.Size {
+		return nil, ErrBackend
+	}
+	return data, nil
+}
+
 type gmailHeader struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
@@ -251,15 +273,23 @@ func ParseGOGMessage(data []byte) (Message, error) {
 	var scan, plain, htmlBodies strings.Builder
 	scan.WriteString(g.Snippet)
 	nodes := 0
-	var visit func(gmailPart, int)
-	visit = func(p gmailPart, depth int) {
+	attachmentStructureInvalid := false
+	var visit func(gmailPart, int, string)
+	visit = func(p gmailPart, depth int, position string) {
 		nodes++
 		if depth > 32 || nodes > 256 || scan.Len() > 1<<20 {
 			m.Uninspectable = true
+			attachmentStructureInvalid = true
 			return
 		}
-		if p.Filename != "" || p.Body.AttachmentID != "" {
-			m.Uninspectable = true
+		if isAttachmentPart(p) {
+			attachment, err := parseAttachment(p, position)
+			if err != nil || len(m.Attachments) >= 64 {
+				m.Uninspectable = true
+				attachmentStructureInvalid = true
+				return
+			}
+			m.Attachments = append(m.Attachments, attachment)
 			return
 		}
 		if p.Body.Data != "" {
@@ -322,11 +352,14 @@ func ParseGOGMessage(data []byte) (Message, error) {
 			m.Uninspectable = true
 			return
 		}
-		for _, child := range p.Parts {
-			visit(child, depth+1)
+		for index, child := range p.Parts {
+			visit(child, depth+1, position+"."+strconv.Itoa(index))
 		}
 	}
-	visit(*g.Payload, 0)
+	visit(*g.Payload, 0, "0")
+	if attachmentStructureInvalid {
+		return Message{}, ErrBackend
+	}
 	m.Body = strings.TrimSpace(plain.String())
 	if m.Body == "" {
 		m.Body = strings.TrimSpace(htmlBodies.String())

@@ -1,0 +1,47 @@
+package googleapi
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+)
+
+type mailgateResponseLimitKey struct{}
+
+func WithMailgateResponseLimit(ctx context.Context, limit int64) context.Context {
+	return context.WithValue(ctx, mailgateResponseLimitKey{}, limit)
+}
+
+type mailgateLimitedBody struct {
+	io.ReadCloser
+	remaining int64
+}
+
+func (b *mailgateLimitedBody) Read(p []byte) (int, error) {
+	if int64(len(p)) > b.remaining+1 {
+		p = p[:b.remaining+1]
+	}
+	n, err := b.ReadCloser.Read(p)
+	if int64(n) > b.remaining {
+		return 0, errors.New("attachment response exceeds byte limit")
+	}
+	b.remaining -= int64(n)
+	return n, err
+}
+
+func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	response, err := t.roundTrip(req)
+	if err != nil || response == nil {
+		return response, err
+	}
+	limit, _ := req.Context().Value(mailgateResponseLimitKey{}).(int64)
+	if limit > 0 {
+		if response.ContentLength > limit {
+			_ = response.Body.Close()
+			return nil, errors.New("attachment response exceeds byte limit")
+		}
+		response.Body = &mailgateLimitedBody{ReadCloser: response.Body, remaining: limit}
+	}
+	return response, nil
+}

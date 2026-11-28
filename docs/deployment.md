@@ -23,7 +23,7 @@ If only the physical LAN is desired, use a TLS reverse proxy bound to the host's
 
 Build the matching ARM64 binary on the development host with `make release`. Use the Mailgate build of GOG **v0.38.2**, the adapter's tested command/JSON version. Its source comes from [the official GOG repository](https://github.com/openclaw/gogcli/tree/v0.38.2). Do not install a shell wrapper that imports another user's credential environment.
 
-`scripts/build-gog.sh /absolute/path/to/gog-linux-arm64 arm64` builds that pinned source with Go 1.27.2 and updated network/crypto dependencies. It also applies [the send patch](../patches/gog-single-attempt-send.patch), disabling automatic retries of Gmail send requests. The upstream release retries some failed POSTs, which could duplicate an email after an ambiguous response. The build runs a local mock-server regression test against both send paths and embeds marker `03d192ff-mailgate.1`; both the installer and gateway reject other builds. The maintained command/JSON contract stays at v0.38.2.
+`scripts/build-gog.sh /absolute/path/to/gog-linux-arm64 arm64` builds that pinned source with Go 1.27.2 and updated network/crypto dependencies. It also applies the send patch, disabling automatic retries of Gmail send requests. The upstream release retries some failed POSTs, which could duplicate an email after an ambiguous response. The build runs a local mock-server regression test against both send paths and embeds marker `03d192ff-mailgate.2`; both the installer and gateway reject other builds. The build also adds a bounded stdout-only attachment command: upstream JSON, decoded bytes, and gateway output are capped, and file downloads never create a local attachment cache. Install the matching Mailgate and GOG binaries together. The maintained upstream command/JSON contract stays at v0.38.2.
 
 Replace the example account, owner address, and private hostname below with your own values.
 
@@ -82,3 +82,9 @@ Before inviting agents, verify from an agent machine that 9444 is reachable whil
 - Final SSH policy is an operator step after deployment: restrict OpenSSH to the owner, remove temporary deployment keys, and disable Tailscale SSH if it would bypass that policy. Test a second owner connection before closing the deployment session. The installer does not change SSH settings.
 
 The systemd unit limits memory to 512 MiB, GOG concurrency to two, inbound connections, subprocess output, request sizes, and timeouts. Measure memory use and latency on the target hardware before relying on its capacity. Gmail latency and the cost of fetching/inspecting every candidate dominate search performance.
+
+## Attachment resource settings
+
+Existing configurations inherit `max_attachment_bytes: 10485760` (10 MiB per file) and `attachment_bytes_per_day: 104857600` (100 MiB per token per UTC day). The file limit can be 64 KiB to 25 MiB; the daily limit must cover one maximum-size file and cannot exceed 1 GiB. Attachment listing and downloading require `mail.read` and consume the existing read quota. Downloads and text-file inspection also reserve attachment bytes before fetching; unsuccessful attempts are not refunded. Zero-byte files reserve one byte. No attachment files are retained on disk.
+
+Filtered tokens can inspect at most eight UTF-8/ASCII plain-text, CSV, or JSON attachments totaling 1 MiB per message. Other types, invalid encodings, excessive sizes, or protected contents withhold the entire message. Full-read tokens can retrieve other file types within the configured download limit. No OCR, PDF extraction, archive extraction, or malware detection is performed.

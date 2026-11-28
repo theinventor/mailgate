@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,11 +66,12 @@ func (a *API) AdminHTTPServer() *http.Server {
 }
 
 type response struct {
-	status  int
-	body    any
-	reason  string
-	details map[string]any
-	allow   string
+	status   int
+	body     any
+	reason   string
+	details  map[string]any
+	allow    string
+	download *attachmentDownload
 }
 
 func failure(status int, code string) response {
@@ -87,6 +89,15 @@ func routeName(r *http.Request) string {
 	}
 	if strings.HasPrefix(r.URL.Path, "/v1/messages/") && !strings.Contains(strings.TrimPrefix(r.URL.Path, "/v1/messages/"), "/") {
 		return "messages.read"
+	}
+	if strings.HasPrefix(r.URL.Path, "/v1/messages/") {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/messages/"), "/")
+		if (len(parts) == 2 || len(parts) == 3) && parts[1] == "attachments" {
+			if len(parts) == 2 {
+				return "attachments.list"
+			}
+			return "attachments.download"
+		}
 	}
 	return "unrecognized"
 }
@@ -138,9 +149,15 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	metadata := map[string]any{"method": requestPreview(r.Method, 20), "path": requestPreview(requestedPath, 160)}
 	event := Event{RequestID: id, Route: route, Peer: peer, Details: metadata}
 	result := failure(500, "internal_error")
+	acquiredSlot := false
 	// Everything is buffered until the final audit entry is durable. A failed
 	// audit write cannot result in an unlogged disclosure of email contents.
 	defer func() {
+		defer func() {
+			if acquiredSlot {
+				<-a.slots
+			}
+		}()
 		if recover() != nil {
 			result = failure(500, "internal_error")
 			a.logger.Error("request panic", "request_id", id)
@@ -172,12 +189,23 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if result.allow != "" {
 			w.Header().Set("Allow", result.allow)
 		}
+		if result.download != nil && result.status == 200 {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": result.download.filename}))
+			w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+			w.Header().Set("Content-Length", strconv.Itoa(len(result.download.data)))
+			w.Header().Set("X-Mailgate-Untrusted-Content", "true")
+			w.Header().Set("X-Mailgate-SHA256", result.download.sha256)
+			w.WriteHeader(result.status)
+			_, _ = w.Write(result.download.data)
+			return
+		}
 		w.WriteHeader(result.status)
 		_ = json.NewEncoder(w).Encode(result.body)
 	}()
 	select {
 	case a.slots <- struct{}{}:
-		defer func() { <-a.slots }()
+		acquiredSlot = true
 	default:
 		result = failure(503, "busy")
 		return
@@ -240,6 +268,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		method, scope = "POST", ScopeSearch
 	case "messages.read":
 		method, scope = "GET", ScopeRead
+	case "attachments.list", "attachments.download":
+		method, scope = "GET", ScopeRead
 	case "messages.send":
 		method, scope = "POST", ScopeSend
 	default:
@@ -261,6 +291,10 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if route == "messages.read" {
 		result = a.read(r, token)
+		return
+	}
+	if route == "attachments.list" || route == "attachments.download" {
+		result = a.attachments(r, token)
 		return
 	}
 	contentType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -460,7 +494,11 @@ func (a *API) search(r *http.Request, t Token) (result response) {
 			if entry.err != nil {
 				return failure(502, "mail_backend_unavailable")
 			}
-			if reason := a.inspector.Message(entry.m, t.Policy); reason != "" {
+			inspected, reason, err := a.inspectMessage(r.Context(), entry.m, t)
+			if err != nil {
+				return attachmentFailure(err)
+			}
+			if reason != "" {
 				withheld++
 				details["withheld"] = withheld
 				if alertReason == "" && reason != "outside_mailbox_scope" && reason != "uninspectable_message" {
@@ -470,8 +508,9 @@ func (a *API) search(r *http.Request, t Token) (result response) {
 				}
 				continue
 			}
-			m := entry.m
+			m := inspected
 			m.Body = ""
+			m.Attachments = nil
 			m.Untrusted = true
 			output.Messages = append(output.Messages, m)
 		}
@@ -496,32 +535,44 @@ func (a *API) search(r *http.Request, t Token) (result response) {
 
 func (a *API) read(r *http.Request, t Token) response {
 	id := strings.TrimPrefix(r.URL.Path, "/v1/messages/")
+	m, result := a.readMessage(r, t, id)
+	if result.status == 200 {
+		result.body = map[string]any{"message": m}
+	}
+	return result
+}
+
+func (a *API) readMessage(r *http.Request, t Token, id string) (Message, response) {
 	if !messageIDPattern.MatchString(id) {
-		return failure(404, "not_found")
+		return Message{}, failure(404, "not_found")
 	}
 	if err := a.store.TakeQuota(r.Context(), "reads:"+t.ID, 24*time.Hour, 1, t.Policy.ReadsPerDay); err != nil {
-		return quotaFailure(err)
+		return Message{}, quotaFailure(err)
 	}
 	m, err := a.backend.Read(r.Context(), id)
 	if errors.Is(err, ErrNotFound) {
-		return failure(404, "not_found")
+		return Message{}, failure(404, "not_found")
 	}
 	if err != nil {
-		return failure(502, "mail_backend_unavailable")
+		return Message{}, failure(502, "mail_backend_unavailable")
 	}
-	if reason := a.inspector.Message(m, t.Policy); reason != "" {
+	m, reason, err := a.inspectMessage(r.Context(), m, t)
+	if err != nil {
+		return Message{}, attachmentFailure(err)
+	}
+	if reason != "" {
 		out := failure(404, "not_found")
 		out.reason = reason
 		out.details = map[string]any{"message_id": id, "trigger": "message"}
 		alertMessageContext(out.details, m)
-		return out
+		return Message{}, out
 	}
 	m.Untrusted = true
 	details := map[string]any{"message_id": id}
 	if t.Policy.UnrestrictedRead {
 		details["unrestricted_read"] = true
 	}
-	return response{status: 200, body: map[string]any{"message": m}, details: details}
+	return m, response{status: 200, details: details}
 }
 
 type sendRequest struct {

@@ -109,6 +109,27 @@ func luhn(s string) bool {
 }
 
 func (i *Inspector) Message(m Message, p TokenPolicy) string {
+	if reason := i.messageTextAndScope(m, p); reason != "" {
+		return reason
+	}
+	if !p.UnrestrictedRead {
+		texts := []string{m.ScanText}
+		for _, attachment := range m.Attachments {
+			if !attachment.inspected {
+				return "uninspectable_message"
+			}
+			if reason := i.Check(attachment.scanText); reason != "" {
+				return reason
+			}
+			texts = append(texts, attachment.scanText)
+		}
+		m.ScanText = strings.Join(texts, "\n")
+		return i.messageTextAndScope(m, p)
+	}
+	return ""
+}
+
+func (i *Inspector) messageTextAndScope(m Message, p TokenPolicy) string {
 	// This owner-granted permission bypasses read filtering, never send checks.
 	// Parsing/output limits remain enforced by the backend before this point.
 	if p.UnrestrictedRead {
@@ -143,5 +164,9 @@ func (i *Inspector) Message(m Message, p TokenPolicy) string {
 			return "outside_mailbox_scope"
 		}
 	}
-	return i.Check(strings.Join([]string{m.From, m.To, m.CC, m.Subject, m.Date, m.Body, m.ScanText}, "\n"))
+	text := []string{m.From, m.To, m.CC, m.Subject, m.Date, m.Body, m.ScanText}
+	for _, attachment := range m.Attachments {
+		text = append(text, attachment.Filename, attachment.scanName, attachment.MediaType)
+	}
+	return i.Check(strings.Join(text, "\n"))
 }

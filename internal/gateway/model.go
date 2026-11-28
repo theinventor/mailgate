@@ -17,12 +17,13 @@ const (
 )
 
 var (
-	ErrNotFound      = errors.New("not found")
-	ErrDenied        = errors.New("access denied")
-	ErrQuota         = errors.New("quota exceeded")
-	ErrConflict      = errors.New("idempotency key already used for another request")
-	ErrBackend       = errors.New("mail backend unavailable")
-	messageIDPattern = regexp.MustCompile(`^[a-fA-F0-9]{8,64}$`)
+	ErrNotFound           = errors.New("not found")
+	ErrDenied             = errors.New("access denied")
+	ErrQuota              = errors.New("quota exceeded")
+	ErrConflict           = errors.New("idempotency key already used for another request")
+	ErrBackend            = errors.New("mail backend unavailable")
+	ErrAttachmentTooLarge = errors.New("attachment exceeds download limit")
+	messageIDPattern      = regexp.MustCompile(`^[a-fA-F0-9]{8,64}$`)
 )
 
 type TokenPolicy struct {
@@ -94,18 +95,43 @@ type Token struct {
 }
 
 type Message struct {
-	ID            string   `json:"id"`
-	ThreadID      string   `json:"thread_id,omitempty"`
-	From          string   `json:"from"`
-	To            string   `json:"to,omitempty"`
-	CC            string   `json:"cc,omitempty"`
-	Subject       string   `json:"subject"`
-	Date          string   `json:"date,omitempty"`
-	Body          string   `json:"body,omitempty"`
-	Untrusted     bool     `json:"untrusted_content"`
-	LabelIDs      []string `json:"-"`
-	ScanText      string   `json:"-"`
-	Uninspectable bool     `json:"-"`
+	ID            string       `json:"id"`
+	ThreadID      string       `json:"thread_id,omitempty"`
+	From          string       `json:"from"`
+	To            string       `json:"to,omitempty"`
+	CC            string       `json:"cc,omitempty"`
+	Subject       string       `json:"subject"`
+	Date          string       `json:"date,omitempty"`
+	Body          string       `json:"body,omitempty"`
+	Untrusted     bool         `json:"untrusted_content"`
+	LabelIDs      []string     `json:"-"`
+	ScanText      string       `json:"-"`
+	Uninspectable bool         `json:"-"`
+	Attachments   []Attachment `json:"attachments,omitempty"`
+}
+
+// Attachment IDs refer to a MIME position within one message, not a Google
+// credential, filesystem path, or reusable authorization to download a file.
+type Attachment struct {
+	ID        string `json:"id"`
+	Filename  string `json:"filename"`
+	MediaType string `json:"media_type"`
+	Size      int    `json:"size"`
+	Inline    bool   `json:"inline"`
+	Untrusted bool   `json:"untrusted_content"`
+
+	googleID  string
+	data      []byte
+	loaded    bool
+	charged   bool
+	inspected bool
+	scanText  string
+	scanName  string
+	charset   string
+}
+
+type AttachmentBackend interface {
+	ReadAttachment(context.Context, string, Attachment, int) ([]byte, error)
 }
 
 type SearchPage struct {
