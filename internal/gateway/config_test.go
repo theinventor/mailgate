@@ -61,3 +61,24 @@ func TestConfigRejectsPublicListenersAndInsecureOrigins(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigAttachmentBoundsAndExistingConfigDefaults(t *testing.T) {
+	c := DefaultConfig()
+	c.OwnerEmail = "owner@example.test"
+	c.GOGAccount = c.OwnerEmail
+	for _, limits := range [][2]int{{0, 100 << 20}, {26 << 20, 100 << 20}, {10 << 20, 1 << 20}, {10 << 20, (1 << 30) + 1}} {
+		bad := c
+		bad.MaxAttachmentBytes, bad.AttachmentBytesPerDay = limits[0], limits[1]
+		if bad.Validate() == nil {
+			t.Fatal("invalid attachment resource bounds accepted")
+		}
+	}
+	path := filepath.Join(t.TempDir(), "old-config.json")
+	if err := os.WriteFile(path, []byte(`{"owner_email":"owner@example.test","gog_account":"owner@example.test"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil || loaded.MaxAttachmentBytes != 10<<20 || loaded.AttachmentBytesPerDay != 100<<20 {
+		t.Fatal("existing configurations did not inherit attachment bounds", err)
+	}
+}

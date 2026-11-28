@@ -1,0 +1,47 @@
+package cmd
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+
+	"github.com/openclaw/gogcli/internal/googleapi"
+)
+
+// This mode returns bytes only. It never consults a local attachment cache,
+// chooses a destination path, or writes a file, even on a failed download.
+func (c *GmailAttachmentCmd) mailgateAttachment(ctx context.Context, flags *RootFlags, messageID, attachmentID string) error {
+	limit := c.MailgateStdoutMaxBytes
+	if limit < 1 || limit > 25<<20 || c.Output.Path != "" || c.Name != "" || c.Inline || c.UseIndexedAttachmentIDs {
+		return usage("bounded attachment output requires a limit of 1 to 26214400 bytes and no file, inline, or index options")
+	}
+	if err := dryRunExit(ctx, flags, "gmail.attachment.download", map[string]any{"message_id": messageID, "max_bytes": limit, "stdout": true}); err != nil {
+		return err
+	}
+	account, err := requireAccount(flags)
+	if err != nil {
+		return err
+	}
+	svc, err := gmailService(ctx, account)
+	if err != nil {
+		return err
+	}
+	encodedLimit := base64.URLEncoding.EncodedLen(limit)
+	ctx = googleapi.WithMailgateResponseLimit(ctx, int64(encodedLimit+4096))
+	body, err := svc.Users.Messages.Attachments.Get("me", messageID, attachmentID).Context(ctx).Do()
+	if err != nil {
+		return err
+	}
+	if body == nil || body.Size < 0 || body.Size > int64(limit) || len(body.Data) > encodedLimit {
+		return errors.New("attachment exceeds byte limit")
+	}
+	data, err := base64.RawURLEncoding.Strict().DecodeString(body.Data)
+	if err != nil {
+		data, err = base64.URLEncoding.Strict().DecodeString(body.Data)
+	}
+	if err != nil || len(data) > limit || int64(len(data)) != body.Size {
+		return errors.New("invalid attachment payload")
+	}
+	_, err = stdoutWriter(ctx).Write(data)
+	return err
+}

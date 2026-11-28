@@ -31,12 +31,14 @@ type Config struct {
 	RequestTimeoutSeconds   int      `json:"request_timeout_seconds"`
 	GOGTimeoutSeconds       int      `json:"gog_timeout_seconds"`
 	MaxGOGOutputBytes       int      `json:"max_gog_output_bytes"`
+	MaxAttachmentBytes      int      `json:"max_attachment_bytes"`
+	AttachmentBytesPerDay   int      `json:"attachment_bytes_per_day"`
 	BlockedLabelIDs         []string `json:"blocked_label_ids"`
 	SensitiveKeywords       []string `json:"sensitive_keywords"`
 }
 
 func DefaultConfig() Config {
-	return Config{Listen: "127.0.0.1:8787", AdminListen: "127.0.0.1:8788", StateDir: "/var/lib/mailgate", GOGPath: "/usr/local/bin/gog", GOGHome: "/var/lib/mailgate/gog", GOGClient: "default", SecretDir: "/etc/mailgate/secrets", RequireAlerts: true, MaxConcurrentRequests: 8, MaxConcurrentGOG: 2, GlobalRequestsPerMinute: 120, MaxSearchResults: 20, RequestTimeoutSeconds: 90, GOGTimeoutSeconds: 20, MaxGOGOutputBytes: 2 << 20, BlockedLabelIDs: []string{}, SensitiveKeywords: []string{}}
+	return Config{Listen: "127.0.0.1:8787", AdminListen: "127.0.0.1:8788", StateDir: "/var/lib/mailgate", GOGPath: "/usr/local/bin/gog", GOGHome: "/var/lib/mailgate/gog", GOGClient: "default", SecretDir: "/etc/mailgate/secrets", RequireAlerts: true, MaxConcurrentRequests: 8, MaxConcurrentGOG: 2, GlobalRequestsPerMinute: 120, MaxSearchResults: 20, RequestTimeoutSeconds: 90, GOGTimeoutSeconds: 20, MaxGOGOutputBytes: 2 << 20, MaxAttachmentBytes: 10 << 20, AttachmentBytesPerDay: 100 << 20, BlockedLabelIDs: []string{}, SensitiveKeywords: []string{}}
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -98,6 +100,9 @@ func (c Config) Validate() error {
 	}
 	if c.MaxGOGOutputBytes < 65536 || c.MaxGOGOutputBytes > 8<<20 {
 		return errors.New("max_gog_output_bytes must be between 64 KiB and 8 MiB")
+	}
+	if c.MaxAttachmentBytes < 65536 || c.MaxAttachmentBytes > 25<<20 || c.AttachmentBytesPerDay < c.MaxAttachmentBytes || c.AttachmentBytesPerDay > 1<<30 {
+		return errors.New("attachment limit must be 64 KiB to 25 MiB; per-token daily bytes must cover one file and be at most 1 GiB")
 	}
 	if len(c.SensitiveKeywords) > 100 || len(c.BlockedLabelIDs) > 100 {
 		return errors.New("too many policy rules")

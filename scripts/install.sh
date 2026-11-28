@@ -43,7 +43,7 @@ if [[ $EUID != 0 ]]; then printf '%s\n' 'Run this installer as root.' >&2; exit 
 if [[ ! -x "$binary" || ! -x "$gog_binary" ]]; then printf '%s\n' 'Both executable paths are required.' >&2; exit 1; fi
 "$binary" version >/dev/null
 gog_version=$("$gog_binary" --version)
-if [[ "$gog_version" != 'v0.38.2 (03d192ff-mailgate.1)'* ]]; then printf '%s\n' 'Build the pinned GOG variant using scripts/build-gog.sh first.' >&2; exit 1; fi
+if [[ "$gog_version" != 'v0.38.2 (03d192ff-mailgate.2)'* ]]; then printf '%s\n' 'Build the pinned GOG variant using scripts/build-gog.sh first.' >&2; exit 1; fi
 if ! $upgrade; then
   if [[ -z "$account" || -z "$admin_origin" ]]; then usage >&2; exit 2; fi
   if [[ -e /etc/mailgate/config.json ]]; then printf '%s\n' 'Configuration exists; use --upgrade to preserve it.' >&2; exit 1; fi

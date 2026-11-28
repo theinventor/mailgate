@@ -1,0 +1,81 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"google.golang.org/api/gmail/v1"
+	"google.golang.org/api/option"
+	"github.com/openclaw/gogcli/internal/googleapi"
+)
+
+func TestMailgateBoundedAttachment(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		payload string
+		chunked bool
+		want []byte
+		fail bool
+	}{
+		{"raw", `{"data":"AAECA_8","size":5}`, false, []byte{0,1,2,3,255}, false},
+		{"padded", `{"data":"aGk=","size":2}`, false, []byte("hi"), false},
+		{"empty", `{"data":"","size":0}`, false, []byte{}, false},
+		{"wrong-size", `{"data":"aGk","size":1}`, false, nil, true},
+		{"malformed", `{"data":"%%%","size":2}`, false, nil, true},
+		{"too-large", `{"data":"`+base64.RawURLEncoding.EncodeToString([]byte("123456789"))+`","size":9}`, false, nil, true},
+		{"declared-huge", `{"data":"aGk","size":999999999}`, false, nil, true},
+		{"huge-response", `{"padding":"`+strings.Repeat("x",8192)+`","data":"aGk","size":2}`, false, nil, true},
+		{"chunked-huge-response", `{"padding":"`+strings.Repeat("x",8192)+`","data":"aGk","size":2}`, true, nil, true},
+	} {
+		t.Run(tc.name,func(t *testing.T){
+			calls:=0
+			srv:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+				calls++
+				if r.Method!="GET" || !strings.HasSuffix(r.URL.Path,"/users/me/messages/1234abcd/attachments/source-id") { t.Errorf("unexpected upstream request %s %s",r.Method,r.URL.Path) }
+				w.Header().Set("Content-Type","application/json")
+				if tc.chunked { w.WriteHeader(200); w.(http.Flusher).Flush() }
+				io.WriteString(w,tc.payload)
+			}))
+			defer srv.Close()
+			client:=srv.Client()
+			client.Transport=&googleapi.RetryTransport{Base:client.Transport}
+			svc,err:=gmail.NewService(context.Background(),option.WithHTTPClient(client),option.WithEndpoint(srv.URL))
+			if err!=nil { t.Fatal(err) }
+			var out bytes.Buffer
+			ctx:=withGmailTestService(newCmdRuntimeJSONOutputContext(t,&out,io.Discard),svc)
+			cmd:=&GmailAttachmentCmd{MessageID:"1234abcd",AttachmentID:"source-id",MailgateStdoutMaxBytes:8}
+			err=cmd.Run(ctx,&RootFlags{Account:"owner@example.test"})
+			if tc.fail { if err==nil || out.Len()!=0 { t.Fatalf("failure exposed output: err=%v bytes=%d",err,out.Len()) } } else if err!=nil || !bytes.Equal(out.Bytes(),tc.want) { t.Fatalf("incorrect bounded download: err=%v bytes=%d",err,out.Len()) }
+			if calls!=1 { t.Fatalf("upstream calls=%d",calls) }
+		})
+	}
+}
+
+func TestMailgateBoundedAttachmentCLI(t *testing.T) {
+	svc,closeServer:=newGoogleTestService(t,http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+		json.NewEncoder(w).Encode(map[string]any{"data":base64.RawURLEncoding.EncodeToString([]byte("file content")),"size":12})
+	}),gmail.NewService)
+	defer closeServer()
+	result:=executeWithGmailTestService(t,[]string{"--json","--account=owner@example.test","--readonly","--gmail-no-send","--enable-commands-exact=gmail.attachment","gmail","attachment","--mailgate-stdout-max-bytes=12","--","1234abcd","source-id"},svc)
+	if result.err!=nil || result.stdout!="file content" { t.Fatalf("CLI result err=%v output=%q",result.err,result.stdout) }
+	dest:=filepath.Join(t.TempDir(),"must-not-exist")
+	for _,limit:=range []int{-1,0,26<<20} {
+		if limit==0 { continue }
+		command:=&GmailAttachmentCmd{MessageID:"1234abcd",AttachmentID:"source-id",MailgateStdoutMaxBytes:limit}
+		if err:=command.Run(newCmdRuntimeJSONOutputContext(t,io.Discard,io.Discard),&RootFlags{});err==nil { t.Fatal("invalid limit accepted") }
+	}
+	command:=&GmailAttachmentCmd{MessageID:"1234abcd",AttachmentID:"source-id",MailgateStdoutMaxBytes:8}
+	command.Output.Path=dest
+	if err:=command.Run(newCmdRuntimeJSONOutputContext(t,io.Discard,io.Discard),&RootFlags{});err==nil { t.Fatal("path option accepted") }
+	if _,err:=os.Stat(dest);!os.IsNotExist(err) { t.Fatal(fmt.Sprint("download wrote a file: ",err)) }
+}

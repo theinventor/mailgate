@@ -25,6 +25,10 @@ type fakeBackend struct {
 	out                    Outgoing
 	sendErr                error
 	onRead                 func()
+	attachmentData         map[string][]byte
+	attachmentReads        int
+	attachmentErr          error
+	onAttachment           func()
 }
 
 func (f *fakeBackend) Search(context.Context, string, string, int) (SearchPage, error) {
@@ -52,6 +56,23 @@ func (f *fakeBackend) Send(_ context.Context, m Outgoing) (SentMessage, error) {
 	f.sends++
 	f.out = m
 	return SentMessage{ID: "1234abcd", ThreadID: "1234abcd"}, f.sendErr
+}
+
+func (f *fakeBackend) ReadAttachment(_ context.Context, id string, attachment Attachment, limit int) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.attachmentReads++
+	if f.onAttachment != nil {
+		f.onAttachment()
+	}
+	if f.attachmentErr != nil {
+		return nil, f.attachmentErr
+	}
+	data, ok := f.attachmentData[id+"/"+attachment.googleID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return data, nil
 }
 func testStore(t *testing.T) *Store {
 	t.Helper()

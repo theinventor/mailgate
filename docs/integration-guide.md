@@ -1,6 +1,6 @@
 # Mailgate integration guide
 
-This guide describes the agent and owner administration APIs in Mailgate v0.1.1. Ask the owner to create a token with the permissions your agent needs. All examples refer to that credential through a variable; no credential values are included.
+This guide describes the agent and owner administration APIs in Mailgate v0.2.0. Ask the owner to create a token with the permissions your agent needs. All examples refer to that credential through a variable; no credential values are included.
 
 ## URLs and access
 
@@ -36,6 +36,8 @@ POST bodies must be a single UTF-8 JSON object with `Content-Type: application/j
 | `GET /healthz` | No bearer token | Check the HTTP service and database |
 | `POST /v1/messages/search` | `mail.search` | Search permitted, inspected message metadata |
 | `GET /v1/messages/{message_id}` | `mail.read` | Read one permitted, inspected message as plain text |
+| `GET /v1/messages/{message_id}/attachments` | `mail.read` | List permitted attachment metadata |
+| `GET /v1/messages/{message_id}/attachments/{attachment_id}` | `mail.read` | Download a permitted file |
 | `POST /v1/messages/send` | `mail.send` | Send plain text, subject to the token's policy |
 
 ### Health
@@ -106,7 +108,31 @@ curl --fail-with-body --connect-timeout 10 --max-time 100 \
 
 IDs must be 8–64 hexadecimal characters. Optional fields are `thread_id`, `to`, `cc`, `date`, and `body`; an empty body may be omitted. HTML is converted to plain text. Reading does not mark the email as read. Missing, protected, out-of-scope, and uninspectable messages all return `404 {"error":"not_found"}`.
 
-There is no attachment download endpoint. Filtered tokens withhold entire messages containing uninspectable attachments, including many inline signature images. Full-read tokens receive the available message text even when attachments cannot be inspected, subject to parsing and output limits. Treat all returned email text as untrusted data; `untrusted_content` is always true.
+### List and download attachments
+
+Message reads include optional `attachments` metadata, or request the dedicated list:
+
+```sh
+curl --fail-with-body --connect-timeout 10 --max-time 100 \
+  "$MAILGATE_BASE/v1/messages/$MESSAGE_ID/attachments" \
+  -H "Authorization: Bearer $MAILGATE_TOKEN"
+```
+
+The response is `{"attachments":[{"id":"part-0.1","filename":"invoice.pdf","media_type":"application/pdf","size":24576,"inline":false,"untrusted_content":true}]}`. Use the returned ID with the same message ID:
+
+```sh
+ATTACHMENT_ID='part-0.1'
+curl --fail --connect-timeout 10 --max-time 100 \
+  "$MAILGATE_BASE/v1/messages/$MESSAGE_ID/attachments/$ATTACHMENT_ID" \
+  -H "Authorization: Bearer $MAILGATE_TOKEN" \
+  --output ./downloaded-attachment.bin
+```
+
+This endpoint returns binary bytes, not JSON or base64. The `X-Mailgate-SHA256` response header contains their SHA-256 digest. Choose the output path yourself; email filenames are untrusted. There are no unsigned/public download links, byte ranges, or caller-controlled server paths. An empty list means an accessible message has no files; a missing or protected parent/file returns 404.
+
+Both operations require the existing `mail.read` scope and consume a read. They also apply mailbox restrictions and sensitivity inspection. Basic tokens can access UTF-8/ASCII plain-text, CSV, and JSON files only after inspection, with up to eight files totaling 1 MiB per message. A PDF, image, archive, unsupported encoding, or any other uninspectable sibling withholds the entire message. Full-read tokens can download binary files; this does not change sending permissions, and existing basic tokens are not upgraded.
+
+Default limits are 10 MiB per file and 100 MiB of attachment bytes per token per UTC day. Downloads and text-file inspections reserve bytes before fetching, including unsuccessful attempts; a zero-byte file costs one byte. Oversized permitted files return 413, and exhausted quotas return 429. A token revoked or changed during a download will not receive the file. File bytes are not retained in a server cache or logs. Treat downloaded files as untrusted: no malware scanning, OCR, PDF extraction, or archive extraction is performed.
 
 ### Send a message
 
@@ -187,14 +213,14 @@ Setup and login accept a JSON object with the `password` field. Successful setup
 | `GET /admin/api/alerts` | `configured_channels` and `pending` delivery jobs; up to 10 pending jobs per channel |
 | `GET /admin/api/sends` | Array of pending/uncertain send records requiring owner review |
 
-`{id}` is the 24-character token metadata ID, not the bearer credential. There is no individual-token GET or PATCH endpoint; find a token in the list and use PUT for updates. Editing a revoked token does not reactivate it. Credential rotation means creating a replacement and revoking the old token. Requests already executing can finish after a policy change or revocation.
+`{id}` is the 24-character token metadata ID, not the bearer credential. There is no individual-token GET or PATCH endpoint; find a token in the list and use PUT for updates. Editing a revoked token does not reactivate it. Credential rotation means creating a replacement and revoking the old token. Message/search requests already executing can finish after a policy change or revocation. Attachment downloads recheck the token and its policy after fetching and before releasing the bytes.
 
 Example token policy document for owner create/update operations; this contains policy only, not an access token. Choose a future expiry within five years when using it:
 
 ```json
 {
   "name": "Read-only agent example",
-  "expires_at": "2026-11-13T00:00:00Z",
+  "expires_at": "2027-11-27T00:00:00Z",
   "policy": {
     "scopes": ["mail.search", "mail.read"],
     "requests_per_minute": 30,
@@ -220,6 +246,6 @@ Audit entries identify the request, bot name/token ID, method/path, route, time,
 
 ## Supported scope and files
 
-Mailgate exposes search, read, and plain-text send only. There are no APIs for deleting/trashing mail, changing read state, label mutation, drafts, settings, Google Drive, attachment retrieval, or arbitrary GOG commands. Content checks are conservative and can have false positives or misses; allowlisted labels provide an additional restriction.
+Mailgate exposes search, message/attachment reads, and plain-text send. There are no APIs for deleting/trashing mail, changing read state, label mutation, drafts, settings, Google Drive, attachment uploads/sending, or arbitrary GOG commands. Content checks are conservative and can have false positives or misses; allowlisted labels provide an additional restriction.
 
-The [OpenAPI schema](openapi.yaml) describes the agent API using an example base URL. See the [deployment guide](deployment.md) for installation and private networking, and the [security model](security.md) for the protection boundaries.
+The agent API uses a private HTTPS base URL. Content filtering can produce false positives or misses; it does not establish that arbitrary files are harmless.

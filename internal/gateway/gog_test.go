@@ -173,7 +173,7 @@ func TestGOGTimeoutOutputLimitAndVersion(t *testing.T) {
 	if _, err := g.Search(context.Background(), "ordinary", "", 1); !errors.Is(err, ErrBackend) {
 		t.Fatal("oversized output allowed")
 	}
-	g, _ = fakeGOG(t, "printf 'v0.38.2 (03d192ff-mailgate.1)\\n'")
+	g, _ = fakeGOG(t, "printf 'v0.38.2 (03d192ff-mailgate.2)\\n'")
 	if err := g.Verify(context.Background()); err != nil {
 		t.Fatal(err)
 	}

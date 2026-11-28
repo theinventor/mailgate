@@ -141,6 +141,8 @@ func securityAlert(event Event, reason string) string {
 		lines = append(lines, "Trigger: Protected email encountered in search results")
 	case "message":
 		lines = append(lines, "Trigger: Requested email was withheld")
+	case "attachment":
+		lines = append(lines, "Trigger: Requested attachment access was withheld")
 	case "outgoing_message":
 		lines = append(lines, "Trigger: Outgoing message")
 	}
@@ -167,6 +169,7 @@ func securityAlert(event Event, reason string) string {
 		{"query_preview", "Query"}, {"message_id", "Email ID"},
 		{"message_from", "From"}, {"message_subject", "Subject"},
 		{"recipient_preview", "Recipients"}, {"required_permission", "Required permission"},
+		{"attachment_id", "Attachment ID"},
 	} {
 		if value := eventText(event, field.key); value != "" {
 			lines = append(lines, field.label+": "+requestPreview(value, 180))

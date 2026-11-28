@@ -1,0 +1,31 @@
+--- a/internal/cmd/gmail_attachment.go
++++ b/internal/cmd/gmail_attachment.go
+@@ -19,6 +19,7 @@
+ )
+ 
+ type GmailAttachmentCmd struct {
++	MailgateStdoutMaxBytes int `name:"mailgate-stdout-max-bytes" help:"Write bounded attachment bytes to stdout without filesystem access"`
+ 	MessageID               string         `arg:"" name:"messageId" help:"Message ID"`
+ 	AttachmentID            string         `arg:"" name:"attachmentId" help:"Attachment ID, or a 0-based index with --use-indexed-attachment-ids"`
+ 	UseIndexedAttachmentIDs bool           `name:"use-indexed-attachment-ids" help:"Use 0-based indexes as attachment ids everywhere (output, the download argument, and saved filenames)" env:"GOG_GMAIL_USE_INDEXED_ATTACHMENT_IDS"`
+@@ -77,6 +78,9 @@
+ 	attachmentID := strings.TrimSpace(c.AttachmentID)
+ 	if messageID == "" || attachmentID == "" {
+ 		return usage("messageId/attachmentId required")
++	}
++	if c.MailgateStdoutMaxBytes != 0 {
++		return c.mailgateAttachment(ctx, flags, messageID, attachmentID)
+ 	}
+ 	if c.InlineMaxBytes < 0 {
+ 		return usage("--inline-max-bytes must be non-negative")
+--- a/internal/googleapi/transport.go
++++ b/internal/googleapi/transport.go
+@@ -75,7 +75,7 @@
+ }
+ 
+ // RoundTrip implements http.RoundTripper with retry logic.
+-func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
++func (t *RetryTransport) roundTrip(req *http.Request) (*http.Response, error) {
+ 	if t.CircuitBreaker != nil && t.CircuitBreaker.IsOpen() {
+ 		return nil, &CircuitBreakerError{}
+ 	}
