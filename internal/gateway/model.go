@@ -39,7 +39,7 @@ type TokenPolicy struct {
 }
 
 func DefaultTokenPolicy() TokenPolicy {
-	return TokenPolicy{Scopes: []string{ScopeSearch, ScopeRead}, RequestsPerMinute: 30, ReadsPerDay: 500, SendsPerDay: 10, CopyOwner: "cc"}
+	return TokenPolicy{Scopes: []string{ScopeSearch, ScopeRead}, RequestsPerMinute: 300, ReadsPerDay: 500, SendsPerDay: 10, CopyOwner: "cc"}
 }
 
 func (p TokenPolicy) Has(scope string) bool { return slices.Contains(p.Scopes, scope) }

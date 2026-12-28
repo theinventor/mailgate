@@ -1,6 +1,6 @@
 # Mailgate integration guide
 
-This guide describes the agent and owner administration APIs in Mailgate v0.2.0. Ask the owner to create a token with the permissions your agent needs. All examples refer to that credential through a variable; no credential values are included.
+This guide describes the agent and owner administration APIs in Mailgate v0.2.1. Ask the owner to create a token with the permissions your agent needs. All examples refer to that credential through a variable; no credential values are included.
 
 ## URLs and access
 
@@ -165,7 +165,7 @@ GOG's automatic send retries are disabled in the deployed build. The service can
 
 ## Quotas and errors
 
-The default global cap is 120 agent requests per minute, shared across callers. New token defaults are 30 requests/minute, 500 message inspections/day, and 10 send attempts/day when sending is enabled. The owner can set different values on the existing token; do not assume its limits or scopes match the defaults.
+The default global cap is 1,200 agent requests per minute, shared across callers. New token defaults are 300 requests/minute, 500 message inspections/day, and 10 send attempts/day when sending is enabled. The owner can set different values on the existing token; do not assume its limits or scopes match the defaults.
 
 Search candidates consume the daily read allowance even when withheld. Reading a returned message consumes another read. Send attempts consume send allowance once committed; an uncertain outcome still counts. Minute windows are fixed, and daily counters reset at midnight UTC. Limits persist across service restarts.
 
@@ -223,7 +223,7 @@ Example token policy document for owner create/update operations; this contains 
   "expires_at": "2027-11-27T00:00:00Z",
   "policy": {
     "scopes": ["mail.search", "mail.read"],
-    "requests_per_minute": 30,
+    "requests_per_minute": 300,
     "reads_per_day": 500,
     "sends_per_day": 0,
     "copy_owner": "cc",
