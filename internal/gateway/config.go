@@ -38,7 +38,7 @@ type Config struct {
 }
 
 func DefaultConfig() Config {
-	return Config{Listen: "127.0.0.1:8787", AdminListen: "127.0.0.1:8788", StateDir: "/var/lib/mailgate", GOGPath: "/usr/local/bin/gog", GOGHome: "/var/lib/mailgate/gog", GOGClient: "default", SecretDir: "/etc/mailgate/secrets", RequireAlerts: true, MaxConcurrentRequests: 8, MaxConcurrentGOG: 2, GlobalRequestsPerMinute: 120, MaxSearchResults: 20, RequestTimeoutSeconds: 90, GOGTimeoutSeconds: 20, MaxGOGOutputBytes: 2 << 20, MaxAttachmentBytes: 10 << 20, AttachmentBytesPerDay: 100 << 20, BlockedLabelIDs: []string{}, SensitiveKeywords: []string{}}
+	return Config{Listen: "127.0.0.1:8787", AdminListen: "127.0.0.1:8788", StateDir: "/var/lib/mailgate", GOGPath: "/usr/local/bin/gog", GOGHome: "/var/lib/mailgate/gog", GOGClient: "default", SecretDir: "/etc/mailgate/secrets", RequireAlerts: true, MaxConcurrentRequests: 8, MaxConcurrentGOG: 2, GlobalRequestsPerMinute: 1200, MaxSearchResults: 20, RequestTimeoutSeconds: 90, GOGTimeoutSeconds: 20, MaxGOGOutputBytes: 2 << 20, MaxAttachmentBytes: 10 << 20, AttachmentBytesPerDay: 100 << 20, BlockedLabelIDs: []string{}, SensitiveKeywords: []string{}}
 }
 
 func LoadConfig(path string) (Config, error) {

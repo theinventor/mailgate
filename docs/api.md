@@ -89,6 +89,6 @@ Successful response: `200 {"message":{"id":"1234abcd","thread_id":"1234abcd"}}`.
 | 502 | Google/GOG unavailable or send outcome uncertain |
 | 503 | Capacity, storage, or audit unavailable |
 
-Default limits: 120 agent requests/minute globally, 30/minute per new token, 500 inspected messages/day, and 10 sends/day if send permission is enabled. Minutes use fixed Unix minute windows; daily counters reset at midnight UTC. Limits persist across restarts. A 429 carries `Retry-After: 60`; daily quotas require waiting until the next UTC day or an owner adjustment. Do not retry non-idempotent operations automatically.
+Default limits: 1,200 agent requests/minute globally, 300/minute per new token, 500 inspected messages/day, and 10 sends/day if send permission is enabled. Minutes use fixed Unix minute windows; daily counters reset at midnight UTC. Limits persist across restarts. A 429 carries `Retry-After: 60`; daily quotas require waiting until the next UTC day or an owner adjustment. Do not retry non-idempotent operations automatically.
 
 `GET /healthz` gives a minimal database-backed health response. Admin APIs are on the separate admin listener and accept only password-authenticated sessions. No bearer token is an admin credential.
